@@ -384,7 +384,13 @@ class HomeAgentRuntime:
             proposed.extend(resume_actions)
         elif not emergency_actions and event.doorbell_active:
             proposed.extend(evaluate_doorbell_actions(ep, self.config, state, now=ts))
-            duck_actions = evaluate_media_duck(ep, self.config, state, self.saved_media_volumes)
+            duck_actions = evaluate_media_duck(
+                ep,
+                self.config,
+                state,
+                self.saved_media_volumes,
+                session_id=event.episode_hint or None,
+            )
             for act in duck_actions:
                 current_vol = state.get_float_attr(act.target, "volume_level")
                 if current_vol is not None:
@@ -419,16 +425,18 @@ class HomeAgentRuntime:
         if corr.is_multi_zone_anomaly:
             proposed.extend(evaluate_multi_zone_anomaly(ep, self.config, state, now=ts))
 
+        duck_action_keys = set(duck_prior_vols.keys())
         for action in proposed:
             is_resume = action.dedupe_key in resume_action_keys
+            is_duck = action.dedupe_key in duck_action_keys
             result = await self._dispatch_action(
                 action,
                 now=ts,
-                respect_dedupe=not is_resume,
+                respect_dedupe=not (is_resume or is_duck),
             )
             # Only mutate saved_media_volumes in active mode AND after HA confirms success.
             if not self.config.passive_mode and result.executed:
-                if action.dedupe_key in duck_prior_vols:
+                if is_duck:
                     self.saved_media_volumes[action.target] = duck_prior_vols[action.dedupe_key]
                     self._media_duck_ts = ts
                     self._media_duck_episode_id = ep.episode_id

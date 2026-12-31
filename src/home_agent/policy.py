@@ -463,11 +463,14 @@ def evaluate_media_duck(
     config: HomeAgentConfig,
     house_state: HouseState,
     saved_volumes: Mapping[str, float],
+    *,
+    session_id: str | None = None,
 ) -> list[ProposedAction]:
     """Capability 3b: duck active media players during a doorbell session without lowering further."""
     if not config.features.media_duck_enabled:
         return []
     target_level = config.thresholds.media_duck_level
+    scope = session_id or episode.episode_id
     actions: list[ProposedAction] = []
     seen_players: set[str] = set()
     for room in config.rooms:
@@ -488,7 +491,7 @@ def evaluate_media_duck(
                 payload={"entity_id": player, "volume_level": target_level},
                 reason=f"Duck media volume from {current_vol:.2f} to {target_level:.2f} for doorbell",
                 priority="normal",
-                dedupe_key=f"media_duck:{episode.episode_id}:{player}",
+                dedupe_key=f"media_duck:{scope}:{player}",
                 category="media",
                 episode_id=episode.episode_id,
             )

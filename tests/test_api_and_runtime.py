@@ -397,3 +397,79 @@ async def test_readyz_does_not_prune_or_write_sqlite(tmp_path: Path) -> None:
         assert recent[0].closed is False
     finally:
         await runtime.stop()
+
+
+async def test_media_duck_repeat_ring_within_episode_window(tmp_path: Path) -> None:
+    runtime, calls = _runtime_and_calls(tmp_path, passive_mode=False)
+    try:
+        runtime.ha_mirror.states.update(
+            {
+                "binary_sensor.house_occupied": "on",
+                "schedule.quiet_hours": "off",
+                "sensor.living_room_presence": "on",
+                "media_player.living_room_tv": "playing",
+            }
+        )
+        runtime.ha_mirror.attributes["media_player.living_room_tv"] = {"volume_level": 0.60}
+
+        # Ring 1 with session_id="s1" ducks to 0.15; duplicate active update does NOT double-duck.
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/session_started",
+            '{"event_type":"session_started","session_id":"s1","camera":"front_porch"}',
+            now=100.0,
+        )
+        assert runtime.saved_media_volumes == {"media_player.living_room_tv": 0.60}
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/doorbell",
+            '{"event_type":"doorbell","session_id":"s1","camera":"front_porch","doorbell_active":true}',
+            now=105.0,
+        )
+        vol_calls = [c for c in calls if c.url.path == "/api/services/media_player/volume_set"]
+        assert len(vol_calls) == 1
+
+        # End ring 1 -> restore to 0.60.
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/session_ended",
+            '{"event_type":"session_ended","session_id":"s1"}',
+            now=120.0,
+        )
+        assert runtime.saved_media_volumes == {}
+
+        # Ring 2 within 60s (same episode_id!) with a NEW session_id="s2" MUST re-duck & re-restore.
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/session_started",
+            '{"event_type":"session_started","session_id":"s2","camera":"front_porch"}',
+            now=160.0,
+        )
+        assert runtime.saved_media_volumes == {"media_player.living_room_tv": 0.60}
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/session_ended",
+            '{"event_type":"session_ended","session_id":"s2"}',
+            now=175.0,
+        )
+        assert runtime.saved_media_volumes == {}
+
+        # Ring 3 within episode_window with NO session_id MUST still re-duck & re-restore.
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/doorbell",
+            '{"event_type":"doorbell","camera":"front_porch","doorbell_active":true}',
+            now=200.0,
+        )
+        assert runtime.saved_media_volumes == {"media_player.living_room_tv": 0.60}
+        await runtime.handle_mqtt_message(
+            "home_voice_agent/events/session_ended",
+            '{"event_type":"session_ended"}',
+            now=215.0,
+        )
+        assert runtime.saved_media_volumes == {}
+
+        import json
+
+        vol_levels = [
+            json.loads(c.content.decode())["volume_level"]
+            for c in calls
+            if c.url.path == "/api/services/media_player/volume_set"
+        ]
+        assert vol_levels == [0.15, 0.6, 0.15, 0.6, 0.15, 0.6]
+    finally:
+        await runtime.stop()
