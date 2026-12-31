@@ -304,7 +304,14 @@ def parse_mqtt_event(
         except json.JSONDecodeError:
             return None
         if isinstance(decoded_status, dict):
-            state_val = _safe_str(decoded_status.get("status") or decoded_status.get("state")).lower()
+            raw_state = _safe_str(decoded_status.get("status") or decoded_status.get("state")).lower()
+            state_map = {
+                "online": "online",
+                "running": "online",
+                "offline": "offline",
+                "error": "offline",
+            }
+            state_val = state_map.get(raw_state, "")
             if state_val in {"online", "offline"}:
                 return NormalizedEvent(
                     topic=clean_topic,
@@ -318,8 +325,9 @@ def parse_mqtt_event(
         return None
 
     # Ignore retained snapshots, house-state context echoes, and filtered STT noise topics.
-    if clean_topic.endswith(("/latest", "/context/house_state", "/audio/stt_filtered")) or clean_topic in {
+    if clean_topic.endswith(("/latest", "/recent", "/context/house_state", "/audio/stt_filtered")) or clean_topic in {
         "latest",
+        "recent",
         "context/house_state",
         "audio/stt_filtered",
     }:
@@ -388,6 +396,9 @@ def parse_mqtt_event(
     elif root == "perimeter":
         source = "perimeter"
         event_type = _safe_str(data.get("event_type") or data.get("type"), default=leaf or "detection")
+    elif root == "flight-intel" or raw_source == "flight_intelligence_service":
+        source = "flight"
+        event_type = _safe_str(data.get("event_type") or data.get("type"), default=leaf or "detected")
     else:
         source = root or "unknown"
         event_type = _safe_str(data.get("event_type") or data.get("type"), default=leaf or "event")
@@ -401,7 +412,14 @@ def parse_mqtt_event(
     plate = _safe_str(data.get("plate") or data.get("license_plate") or data.get("plate_text"))
     plate_norm = normalize_plate(plate) if plate else ""
     transcript = _safe_str(data.get("transcript") or data.get("text") or data.get("utterance"))
-    summary = _safe_str(data.get("summary") or data.get("visitor_summary") or data.get("description") or data.get("label"))
+    summary = _safe_str(
+        data.get("summary")
+        or data.get("visitor_summary")
+        or data.get("prose")
+        or data.get("title")
+        or data.get("description")
+        or data.get("label")
+    )
     urgent = _safe_bool(data.get("urgent")) or _safe_bool(data.get("emergency"))
 
     raw_threat = data.get("threat_level")
@@ -414,10 +432,14 @@ def parse_mqtt_event(
     label_text = _safe_str(data.get("label") or data.get("object") or data.get("class"))
     combined_text = " ".join(p for p in (event_type, label_text, summary, transcript) if p)
     delivery_suspected = (
-        _safe_bool(data.get("delivery"))
-        or _safe_bool(data.get("delivery_suspected"))
-        or _safe_bool(data.get("package"))
-        or _contains_any(combined_text, _DELIVERY_KEYWORDS)
+        False
+        if source == "flight"
+        else (
+            _safe_bool(data.get("delivery"))
+            or _safe_bool(data.get("delivery_suspected"))
+            or _safe_bool(data.get("package"))
+            or _contains_any(combined_text, _DELIVERY_KEYWORDS)
+        )
     )
 
     event_type_lower = event_type.lower()
@@ -427,12 +449,19 @@ def parse_mqtt_event(
         or _safe_bool(data.get("doorbell_ended"))
         or _safe_bool(data.get("session_ended"))
     )
-    doorbell_active = not doorbell_ended and (
-        _safe_bool(data.get("doorbell"))
-        or _safe_bool(data.get("doorbell_active"))
-        or "doorbell" in event_type_lower
-        or "doorbell" in topic_lower
-        or event_type_lower in _DOORBELL_ACTIVE_EVENTS
+    doorbell_active = (
+        False
+        if source == "flight"
+        else (
+            not doorbell_ended
+            and (
+                _safe_bool(data.get("doorbell"))
+                or _safe_bool(data.get("doorbell_active"))
+                or "doorbell" in event_type_lower
+                or "doorbell" in topic_lower
+                or event_type_lower in _DOORBELL_ACTIVE_EVENTS
+            )
+        )
     )
     episode_hint = _safe_str(data.get("episode_id") or data.get("session_id"))
 
@@ -559,6 +588,22 @@ class EpisodeStore:
             );
             CREATE INDEX IF NOT EXISTS idx_porch_watches_status_due
                 ON porch_watches (status, due_at);
+
+            CREATE TABLE IF NOT EXISTS flight_observations (
+                event_id TEXT PRIMARY KEY,
+                ts REAL NOT NULL,
+                hex TEXT NOT NULL DEFAULT '',
+                tail TEXT NOT NULL DEFAULT '',
+                aircraft_name TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                owner TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                prose TEXT NOT NULL DEFAULT '',
+                distance_mi REAL,
+                altitude_ft INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_flight_observations_ts
+                ON flight_observations (ts);
             """
         )
         self._conn.commit()
@@ -838,6 +883,49 @@ class EpisodeStore:
             self._conn.commit()
             return int(cur.rowcount)
 
+    def record_flight_observation(
+        self,
+        *,
+        event_id: str,
+        ts: float,
+        hex_id: str,
+        tail: str,
+        aircraft_name: str,
+        category: str,
+        owner: str,
+        title: str,
+        prose: str,
+        distance_mi: float | None = None,
+        altitude_ft: int | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO flight_observations (
+                    event_id, ts, hex, tail, aircraft_name, category, owner,
+                    title, prose, distance_mi, altitude_ft
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(event_id) DO UPDATE SET
+                    ts=excluded.ts,
+                    title=excluded.title,
+                    prose=excluded.prose
+                """,
+                (
+                    event_id,
+                    ts,
+                    hex_id,
+                    tail,
+                    aircraft_name,
+                    category,
+                    owner,
+                    title,
+                    prose,
+                    distance_mi,
+                    altitude_ft,
+                ),
+            )
+            self._conn.commit()
+
     def get_digest_stats(self, since_ts: float) -> dict[str, Any]:
         with self._lock:
             ep_row = self._conn.execute(
@@ -870,6 +958,14 @@ class EpisodeStore:
                 """,
                 (since_ts,),
             ).fetchone()
+            flight_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM flight_observations
+                WHERE ts >= ?
+                """,
+                (since_ts,),
+            ).fetchone()
         return {
             "episodes": int(ep_row["total"] or 0) if ep_row is not None else 0,
             "deliveries": int(ep_row["deliveries"] or 0) if ep_row is not None else 0,
@@ -878,6 +974,7 @@ class EpisodeStore:
             "decisions_shadow": int(dec_row["shadow"] or 0) if dec_row is not None else 0,
             "decisions_executed": int(dec_row["executed"] or 0) if dec_row is not None else 0,
             "unknown_plates": int(plate_row["unknown_plates"] or 0) if plate_row is not None else 0,
+            "flight_events": int(flight_row["total"] or 0) if flight_row is not None else 0,
         }
 
     def prune_older_than(self, cutoff_ts: float) -> dict[str, int]:
@@ -889,12 +986,14 @@ class EpisodeStore:
                 "DELETE FROM porch_watches WHERE armed_at < ? AND status != 'armed'",
                 (cutoff_ts,),
             )
+            fl = self._conn.execute("DELETE FROM flight_observations WHERE ts < ?", (cutoff_ts,))
             self._conn.commit()
             return {
                 "episodes": int(ep.rowcount),
                 "plate_sightings": int(pl.rowcount),
                 "decisions": int(dc.rowcount),
                 "porch_watches": int(pw.rowcount),
+                "flight_observations": int(fl.rowcount),
             }
 
 

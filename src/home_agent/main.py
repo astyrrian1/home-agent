@@ -337,6 +337,56 @@ class HomeAgentRuntime:
                 return actions
         return []
 
+    async def _handle_flight_event(self, event: NormalizedEvent, now: float) -> list[ProposedAction]:
+        raw = event.raw if isinstance(event.raw, Mapping) else {}
+        hex_id = str(raw.get("hex") or "").strip().upper()
+        tail = str(raw.get("tail") or "").strip().upper()
+        aircraft_name = str(raw.get("aircraft_name") or "").strip()
+        category = str(raw.get("category") or "").strip()
+        owner = str(raw.get("local_operator") or raw.get("owner") or "").strip()
+        title = str(raw.get("title") or "").strip() or (
+            f"{aircraft_name or 'Aircraft'} ({tail or hex_id or 'unknown'})"
+        )
+        prose = str(raw.get("prose") or event.summary or title).strip()
+        event_id = str(raw.get("event_id") or "").strip() or f"flight-{int(now)}-{hex_id or 'unk'}"
+        dist_raw = raw.get("distance_mi")
+        alt_raw = raw.get("altitude_ft")
+        distance_mi = float(dist_raw) if isinstance(dist_raw, (int, float)) and not isinstance(dist_raw, bool) else None
+        altitude_ft = int(alt_raw) if isinstance(alt_raw, (int, float)) and not isinstance(alt_raw, bool) else None
+
+        self.store.record_flight_observation(
+            event_id=event_id,
+            ts=now,
+            hex_id=hex_id,
+            tail=tail,
+            aircraft_name=aircraft_name,
+            category=category,
+            owner=owner,
+            title=title,
+            prose=prose,
+            distance_mi=distance_mi,
+            altitude_ft=altitude_ft,
+        )
+        try:
+            self.mqtt_watcher.publish_activity_feed(
+                f"[flight] {title}",
+                {
+                    "source": "flight",
+                    "event_id": event_id,
+                    "hex": hex_id,
+                    "tail": tail,
+                    "aircraft_name": aircraft_name,
+                    "category": category,
+                    "owner": owner,
+                    "distance_mi": distance_mi,
+                    "altitude_ft": altitude_ft,
+                    "prose": prose,
+                },
+            )
+        except Exception:
+            logger.debug("Flight activity feed publish failed for %s", event_id)
+        return []
+
     async def handle_mqtt_message(
         self,
         topic: str,
@@ -357,6 +407,8 @@ class HomeAgentRuntime:
         self.events_received += 1
         if event.source == "status":
             return await self._handle_status_event(event, ts)
+        if event.source == "flight":
+            return await self._handle_flight_event(event, ts)
 
         corr = self.correlator.ingest(event)
         ep = corr.episode

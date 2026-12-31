@@ -393,3 +393,48 @@ def test_repeat_unknown_plate_and_multi_zone_anomaly(tmp_path: Path) -> None:
     assert res.is_repeat_plate is True
     assert res.is_multi_zone_anomaly is True
     store.close()
+
+
+def test_parse_flight_intel_activity_envelope_ignores_retained_snapshots_and_maps_status() -> None:
+    # Retained snapshots on /latest and /recent must be ignored
+    assert parse_mqtt_event("flight-intel/events/latest", '{"schema_version":1,"data":{"hex":"A1"}}') is None
+    assert parse_mqtt_event("flight-intel/events/recent", '{"schema_version":1,"events":[]}') is None
+
+    # Status topic maps running -> online, error -> offline
+    running = parse_mqtt_event(
+        "flight-intel/status",
+        '{"state":"running","checked_at":"2026-12-31T10:30:00-06:00"}',
+        status_topics=("home_voice_agent/status", "perimeter/status", "flight-intel/status"),
+        now=100.0,
+    )
+    assert running is not None
+    assert running.source == "status"
+    assert running.status == "online"
+    assert running.component == "flight-intel"
+
+    errored = parse_mqtt_event(
+        "flight-intel/status",
+        '{"state":"error","checked_at":"2026-12-31T10:31:00-06:00"}',
+        status_topics=("home_voice_agent/status", "perimeter/status", "flight-intel/status"),
+        now=160.0,
+    )
+    assert errored is not None
+    assert errored.source == "status"
+    assert errored.status == "offline"
+    assert errored.component == "flight-intel"
+
+    # Schema-v1 aircraft event parses as source="flight" and never triggers delivery/doorbell flags
+    payload = (
+        '{"schema_version":1,"source":"flight_intelligence_service","category":"aircraft",'
+        '"event_type":"detected","ts_utc":"2026-12-31T16:30:00+00:00","severity":"info",'
+        '"data":{"event_id":"evt-fedex-1","hex":"A12345","tail":"N123FE","aircraft_name":"Boeing 757-200F",'
+        '"category":"cargo","owner":"FedEx Express","distance_mi":3.1,"altitude_ft":4500,'
+        '"title":"FedEx 757-200F (FDX123)","prose":"FedEx Express cargo jet passing 3.1 mi E at 4,500 ft."}}'
+    )
+    evt = parse_mqtt_event("flight-intel/events/aircraft/detected", payload, now=200.0)
+    assert evt is not None
+    assert evt.source == "flight"
+    assert evt.event_type == "detected"
+    assert evt.delivery_suspected is False
+    assert evt.doorbell_active is False
+    assert "FedEx Express" in evt.summary

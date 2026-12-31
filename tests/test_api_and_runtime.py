@@ -473,3 +473,48 @@ async def test_media_duck_repeat_ring_within_episode_window(tmp_path: Path) -> N
         assert vol_levels == [0.15, 0.6, 0.15, 0.6, 0.15, 0.6]
     finally:
         await runtime.stop()
+
+
+async def test_flight_events_are_observe_only_and_roll_into_digest(tmp_path: Path) -> None:
+    runtime, calls = _runtime_and_calls(tmp_path, passive_mode=False)
+    feed_updates: list[tuple[str, dict[str, object]]] = []
+    runtime.mqtt_watcher.publish_activity_feed = (  # type: ignore[method-assign]
+        lambda summary, attrs: feed_updates.append((summary, dict(attrs)))
+    )
+    try:
+        payload = (
+            '{"schema_version":1,"source":"flight_intelligence_service","category":"aircraft",'
+            '"event_type":"detected","ts_utc":"2026-12-31T16:30:00+00:00","severity":"info",'
+            '"data":{"event_id":"evt-flight-1","hex":"A97A9D","tail":"N71SE","aircraft_name":"Robinson R44",'
+            '"category":"helicopter","owner":"Redline Helicopter Tours","distance_mi":2.1,"altitude_ft":4000,'
+            '"title":"Over house: Helicopter · Robinson R44 (N71SE)",'
+            '"prose":"FedEx package keyword test: Robinson R44 circling 2.1 mi SE at 4,000 ft."}}'
+        )
+        actions = await runtime.handle_mqtt_message(
+            "flight-intel/events/aircraft/detected",
+            payload,
+            now=1000.0,
+        )
+        # Strictly observe-only: no duplicate notifications, no HA calls, no ground VisitEpisode
+        assert actions == []
+        assert calls == []
+        assert runtime.store.list_recent_episodes(limit=5) == []
+        assert runtime.store.get_active_porch_watches() == []
+
+        # Activity feed received the flight update
+        assert len(feed_updates) == 1
+        assert "N71SE" in feed_updates[0][0]
+        assert feed_updates[0][1]["source"] == "flight"
+        assert feed_updates[0][1]["hex"] == "A97A9D"
+
+        # Digest stats and deterministic summary include flight count
+        stats = runtime.store.get_digest_stats(since_ts=500.0)
+        assert stats["flight_events"] == 1
+        digest_text = runtime.digest_summarizer.deterministic_summary(stats)
+        assert "1 flights" in digest_text
+
+        # Retention pruning cleans old flight observations
+        pruned = runtime.store.prune_older_than(2000.0)
+        assert pruned["flight_observations"] == 1
+    finally:
+        await runtime.stop()

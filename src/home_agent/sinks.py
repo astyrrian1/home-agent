@@ -432,11 +432,14 @@ class DigestSummarizer:
 
     @staticmethod
     def deterministic_summary(stats: Mapping[str, Any]) -> str:
+        flights = int(stats.get("flight_events", 0) or 0)
+        flight_part = f", {flights} flights" if flights > 0 else ""
         return (
             f"Daily digest: {stats.get('episodes', 0)} episodes, "
             f"{stats.get('deliveries', 0)} deliveries, "
             f"{stats.get('urgent_events', 0)} urgent events, "
-            f"{stats.get('unknown_plates', 0)} unknown plates, "
+            f"{stats.get('unknown_plates', 0)} unknown plates"
+            f"{flight_part}, "
             f"{stats.get('decisions_shadow', 0)} shadow / "
             f"{stats.get('decisions_executed', 0)} executed decisions."
         )
