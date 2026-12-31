@@ -1,0 +1,118 @@
+# Example overlay configuration for home-agent.
+# Copy to config/home-agent.yaml (or /overlay/home-agent.yaml) and customize with your household entities.
+# Keep passive_mode: true while validating decisions in shadow mode.
+
+passive_mode: true
+
+features:
+  episode_correlation_enabled: true
+  room_routing_enabled: true
+  doorbell_callbacks_enabled: true
+  media_duck_enabled: true
+  porch_watch_enabled: true
+  plate_anomaly_enabled: true
+  emergency_fast_path_enabled: true
+  entry_watchdog_enabled: true
+  daily_digest_enabled: true
+  ops_watchdog_enabled: true
+
+house:
+  residents:
+    - person.resident_1
+    - person.resident_2
+  occupied_entity: binary_sensor.house_occupied
+  quiet_hours_entity: schedule.quiet_hours
+  guest_mode_entity: input_boolean.guest_mode
+  alarm_entity: alarm_control_panel.home_alarm
+  front_door_entity: binary_sensor.front_door_contact
+  entry_monitors:
+    - entity_id: cover.garage_door_1
+      display_name: Main Garage Door
+      kind: garage
+      open_timeout_seconds: 900
+      alert_in_quiet_hours: true
+      alert_when_away: true
+    - entity_id: lock.front_gate
+      display_name: Front Gate
+      kind: gate
+      open_timeout_seconds: 300
+      alert_in_quiet_hours: true
+      alert_when_away: true
+  exterior_lights:
+    - light.front_porch
+    - light.driveway_flood
+
+rooms:
+  - room_id: living_room
+    display_name: Living Room
+    presence_entities:
+      - sensor.living_room_presence
+    speaker_entity: notify.living_room_speaker
+    media_player_entities:
+      - media_player.living_room_tv
+  - room_id: kitchen
+    display_name: Kitchen
+    presence_entities:
+      - sensor.kitchen_presence
+    speaker_entity: notify.kitchen_speaker
+    media_player_entities:
+      - media_player.kitchen_display
+  - room_id: office
+    display_name: Office
+    presence_entities:
+      - sensor.office_presence
+    speaker_entity: notify.office_speaker
+    media_player_entities: []
+
+notifications:
+  mobile_services:
+    - notify.mobile_primary
+  backup_services:
+    - notify.mobile_backup
+  default_speaker_service: notify.living_room_speaker
+  callback_action_prefix: home_agent
+  callback_webhook_url: ""
+
+known_plates:
+  SAMPLE01: Household Sedan
+  SAMPLE02: Household SUV
+
+mqtt:
+  subscribe_topics:
+    - "home_voice_agent/events/#"
+    - "perimeter/events/#"
+    - "perimeter/audio/#"
+    - "perimeter/lpr/#"
+  status_topics:
+    - "home_voice_agent/status"
+    - "perimeter/status"
+  decision_prefix: home_agent/decisions
+  availability_topic: home_agent/status
+  discovery_prefix: homeassistant
+  feed_sensor_name: Home Agent Activity Feed
+
+voice_agent:
+  base_url: http://127.0.0.1:8189
+  context_path: /v1/context
+  owner_utterance_path: /v1/events/owner-action
+  timeout_seconds: 5.0
+
+digest:
+  enabled: true
+  hour_local: 20
+  minute_local: 30
+  timezone: UTC
+  llm_base_url: ""
+  llm_model: ""
+  timeout_seconds: 15.0
+
+thresholds:
+  episode_window_seconds: 180
+  porch_watch_seconds: 900
+  repeat_plate_count: 3
+  repeat_plate_window_seconds: 1800
+  ops_offline_grace_seconds: 120
+  multi_zone_anomaly_count: 3
+  media_duck_level: 0.15
+  retention_days: 30
+  resident_arrival_suppress_seconds: 300
